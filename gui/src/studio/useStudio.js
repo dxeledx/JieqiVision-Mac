@@ -349,10 +349,21 @@ export function useStudio() {
   })
   // 等待应手或预测时只在分数条延续最近实盘估值，并明确标成上手。主推荐不会借用历史结果。
   const meterScore = computed(() => {
-    if (s.editing || s.training || s.preview || s.review) return null
+    if (s.editing || s.training || s.preview || (s.review && !s.review.auto))
+      return null
     if (evalOf.value) return { ...evalOf.value, previous: false }
     const at = current.value
     if (at.score?.model === e.model) return { ...at.score, previous: false }
+    if (windows) {
+      // 对手回合可能跳过分析。只沿当前变着回溯，不跨棋局或借用其他引擎的分数。
+      let node = at
+      while (node.parent >= 0 && node.move) {
+        node = s.doc.nodes[node.parent]
+        if (node.score?.model === e.model)
+          return { ...node.score, previous: true }
+      }
+      return null
+    }
     if (
       link.ui.mode &&
       at.parent >= 0 &&
@@ -465,6 +476,8 @@ export function useStudio() {
     }
   }
   function stopSearch(reset = true, keepResult = false) {
+    // 连线遮挡、断流和暂停只应停止实盘搜索。停止补评由 stopReview 负责。
+    if (s.review?.auto) return
     clearTimeout(aiTimer)
     ++job
     resetPrediction()
@@ -1678,26 +1691,34 @@ export function useStudio() {
     s.tab = 'score'
     refresh()
   }
-  async function review() {
+  function review() {
     if (s.review) {
       stopReview()
       return
     }
     if (link.ui.mode || s.training || s.editing || s.doc.nodes.length < 2)
       return
+    return runReview(false)
+  }
+  async function runReview(auto) {
+    const doc = s.doc
+    const linked = !!link.ui.mode
+    const ids = auto
+      ? pathTo(doc).filter((i) => !doc.nodes[i].score)
+      : line.value.slice()
+    if (!ids.length) return
     quiesce()
-    s.tab = 'review'
-    const id = ++reviewId,
-      doc = s.doc,
-      ids = line.value.slice()
+    if (!auto) s.tab = 'review'
+    const id = ++reviewId
     const reviewMs = prefs.reviewMs
-    takeEvaluation(doc, '复盘前', model.value.id, 0)
-    s.review = { done: 0, count: ids.length, fail: 0 }
+    if (!auto) takeEvaluation(doc, '复盘前', model.value.id, 0)
+    s.review = { auto, done: 0, count: ids.length, fail: 0 }
     for (const n of ids) {
       const p = stateOf(doc, n),
         node = doc.nodes[n]
       if (!hasMove(p)) {
         node.score = {
+          model: model.value.id,
           cp: p.turn === 'red' ? -30000 : 30000,
           mate: true,
           depth: 0,
@@ -1705,24 +1726,32 @@ export function useStudio() {
           move: '',
         }
       } else {
-        const a = await engine.search(p, {
-          role: 'review',
-          mode: 'time',
-          ms: reviewMs,
-          finishMs: reviewMs,
-          pv: 1,
-        })
-        if (id !== reviewId || doc !== s.doc) return
-        if (a?.main) saveScore(node, a.main, a.move)
-        else s.review.fail++
+        // 短时搜索偶尔只返回着法，没有有效评分。仅为缺评局面重试一次。
+        let a
+        for (let attempt = 0; attempt < 2; attempt++) {
+          a = await engine.search(p, {
+            role: 'review',
+            mode: 'time',
+            ms: reviewMs,
+            finishMs: reviewMs,
+            pv: 1,
+          })
+          if (id !== reviewId || doc !== s.doc) return
+          if (a?.main || !auto || node.score) break
+        }
+        if (!auto || !node.score) {
+          if (a?.main) saveScore(node, a.main, a.move)
+          else s.review.fail++
+        }
       }
       s.review.done++
     }
     if (id !== reviewId) return
+    const label = auto ? '补评' : '复盘'
     notify(
       s.review.fail
-        ? '复盘完成，有 ' + s.review.fail + ' 个局面没有评分'
-        : '复盘完成，共分析 ' + ids.length + ' 个局面',
+        ? label + '完成，有 ' + s.review.fail + ' 个局面没有评分'
+        : label + '完成，共分析 ' + ids.length + ' 个局面',
     )
     takeEvaluation(
       doc,
@@ -1734,6 +1763,7 @@ export function useStudio() {
     s.review = null
     engine.clearResult()
     persist()
+    if (auto && linked) archive(doc)
   }
   const report = computed(() => {
     const list = []
@@ -2105,6 +2135,23 @@ export function useStudio() {
     persist,
     runSearch,
   })
+  if (windows) {
+    // 只跟随本局实际产生的终局，避免打开历史棋谱时自动搜索。
+    watch(
+      [result, () => s.doc, () => s.doc.cursor, () => s.doc.nodes.length],
+      ([end, doc, cursor, size], [, oldDoc, oldCursor, oldSize]) => {
+        if (s.review?.auto && (!end || doc !== oldDoc || cursor !== oldCursor))
+          stopReview()
+        if (
+          !end || doc !== oldDoc || !cursor || s.review || s.editing ||
+          s.training || s.preview || s.autoReplay || current.value.children.length
+        ) return
+        // 允许同一局面超时判负，排除在旧棋谱里跳到末手。
+        if (cursor !== oldCursor && size <= oldSize && !link.ui.mode) return
+        runReview(true)
+      },
+    )
+  }
   // 评分、自动分析和走棋使用同一阵营。本地翻转不会改变原窗口中的我方。
   const files = useArchive({
     s,
@@ -2451,6 +2498,7 @@ export function useStudio() {
   })
   onUnmounted(() => {
     disposed = true
+    stopReview()
     clearTimeout(toastTimer)
     clearTimeout(saveTimer)
     clearInterval(clockTimer)

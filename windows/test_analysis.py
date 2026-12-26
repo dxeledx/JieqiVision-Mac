@@ -28,6 +28,9 @@ def check(host):
     def prefs():
         return json.loads(w.evaluate_js("localStorage.getItem('jq2:prefs') || '{}'"))
 
+    def meter_height():
+        return w.evaluate_js("document.querySelector('.game-board .meter > div').style.height")
+
     def board_state():
         return json.loads(w.evaluate_js("""(() => JSON.stringify({
           arrows: document.querySelectorAll('.study-board path[marker-end]').length,
@@ -121,9 +124,16 @@ def check(host):
         go_before = len(sent)
         time.sleep(.25)
         assert len(sent) == go_before, ("toggle on own turn should not restart", sent[-4:])
+        opening_height = meter_height()
         play_move(7, 7, 4, 7)  # 红方 h2e2，轮到对手
         wait(lambda: len(sent) > go_before)
+        wait(lambda: board_state()["running"])
+        assert meter_height() == opening_height, (opening_height, meter_height())
+        assert "沿用" in w.evaluate_js("document.querySelector('.game-board .meter').title")
+        print("Meter held across move:", opening_height, flush=True)
         wait(lambda: not board_state()["running"] and board_state()["arrows"] >= 1 and board_state()["rows"] >= 1)
+        assert "沿用" not in w.evaluate_js("document.querySelector('.game-board .meter').title")
+        print("Meter after new evaluation:", meter_height(), flush=True)
         assert prefs()["analyzeOpponent"] is True
         print("Opponent turn analyzed while enabled:", sent[-1], flush=True)
 
@@ -138,8 +148,10 @@ def check(host):
         print("Opponent turn skipped while disabled:", skipped, flush=True)
 
         manual_before = len(sent)
+        previous_height = meter_height()
         w.run_js("document.querySelector('.pane button .mdi-chart-line').closest('button').click()")
         wait(lambda: len(sent) > manual_before)
+        assert meter_height() == previous_height, (previous_height, meter_height())
         wait(lambda: not board_state()["running"] and board_state()["arrows"] >= 1 and board_state()["rows"] >= 1)
         print("Manual analysis still allowed on opponent turn:", sent[-1], flush=True)
         go_before_own = len(sent)

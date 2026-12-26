@@ -814,7 +814,7 @@ export function useLink({
       archive()
     }
     control.off()
-    quiesce()
+    if (info.state !== 'off' || !s.review?.auto) quiesce()
     resetState()
     ui.profileClock = null
     ui.bindClock = false

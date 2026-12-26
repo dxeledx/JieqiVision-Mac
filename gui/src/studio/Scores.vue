@@ -79,21 +79,17 @@ const graph = computed(() => {
   }
   return pts
 })
-const graphPath = computed(() =>
-  graph.value
-    .map(
-      (a, i, arr) =>
-        (i &&
-        arr[i - 1].i === a.i - 1 &&
-        arr[i - 1].score.model === a.score.model
-          ? 'L'
-          : 'M') +
-        a.x +
-        ' ' +
-        a.y,
-    )
-    .join(' '),
-)
+const graphPaths = computed(() => {
+  const paths = { solid: [], gap: [] }
+  const points = graph.value
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i]
+    if (a.score.model !== b.score.model) continue
+    const segments = b.i === a.i + 1 ? paths.solid : paths.gap
+    segments.push(`M${a.x} ${a.y}L${b.x} ${b.y}`)
+  }
+  return { solid: paths.solid.join(' '), gap: paths.gap.join(' ') }
+})
 function selectGraph(e) {
   if (s.review || s.training) return
   const box = e.currentTarget.getBoundingClientRect()
@@ -393,12 +389,20 @@ onMounted(scroll)
             stroke-dasharray="4 5"
           />
           <path
-            :d="graphPath"
+            :d="graphPaths.solid"
             stroke="var(--accent)"
             stroke-linejoin="round"
             fill="none"
             stroke-width="2.3"
           />
+          <path
+            v-if="graphPaths.gap"
+            :d="graphPaths.gap"
+            stroke="var(--accent)"
+            stroke-dasharray="3 2"
+            stroke-width="1.6"
+            fill="none"
+          ><title>虚线之间有未评分的局面</title></path>
           <circle
             v-for="pt in graph"
             :key="pt.id"
@@ -423,7 +427,8 @@ onMounted(scroll)
           />
         </svg>
         <div class="row smalltext muted">
-          对方占优<span class="spacer"></span>{{ graph.length }} /
+          对方占优<span class="spacer"></span>
+          <span v-if="graphPaths.gap">虚线为缺评区间 · </span>{{ graph.length }} /
           {{ line.length }} 个局面已分析
         </div>
       </div>
@@ -431,7 +436,7 @@ onMounted(scroll)
         <button
           class="standard solid grow"
           @click="review"
-          :disabled="!!link.ui.mode || !rows.length"
+          :disabled="!s.review && (!!link.ui.mode || !rows.length)"
         >
           <i
             aria-hidden="true"
@@ -440,7 +445,7 @@ onMounted(scroll)
           ></i
           >{{
             s.review
-              ? '停止复盘 ' + s.review.done + '/' + s.review.count
+              ? (s.review.auto ? '停止补评 ' : '停止复盘 ') + s.review.done + '/' + s.review.count
               : '全局复盘'
           }}
         </button>
@@ -477,7 +482,9 @@ onMounted(scroll)
       <p v-if="link.ui.mode || !rows.length" class="muted smalltext">
         {{
           link.ui.mode
-            ? '停止跟随后可对本局完整复盘。'
+            ? windows
+              ? '终局后自动补评缺失局面。停止跟随后可重新复盘全局。'
+              : '停止跟随后可对本局完整复盘。'
             : '先对弈几步或导入一份棋谱。'
         }}
       </p>
